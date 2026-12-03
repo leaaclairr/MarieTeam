@@ -15,5 +15,5 @@ function rechercher() {
     }
 
     // Redirection simplifiée avec les backticks (`)
-    window.location.href = `../tarifs/pages_tarif/index_tarif.html?depart=${encodeURIComponent(depart)}&arrivee=${encodeURIComponent(arrivee)}`;
+    window.location.href = `../tarifs/pages_tarif/index_tarif.php?depart=${encodeURIComponent(depart)}&arrivee=${encodeURIComponent(arrivee)}`;
 }

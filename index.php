@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="fr">
 <head>
@@ -15,8 +14,8 @@
 
   <nav class="menu">
     <a href="liaison/index_liaison.php">Liaisons</a>
-    <a href="Traversées/index_traversees.php">Traversées</a>
-    <a href="tarifs/pages_tarif/index_tarifs.php">Tarifs</a>
+    <a href="traversees/index_traversees.php">Traversées</a>
+    <a href="tarifs/pages_tarif/index_tarif.php">Tarifs</a>
     <a href="reservation/index_reservation.php">Réservations</a>
 
   </nav>

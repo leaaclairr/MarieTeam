@@ -1,4 +1,12 @@
 <?php
+    $host = 'localhost';
+    $dbname = 'marieteam';
+    $username = 'root';
+    $password = '';
+
+    $pdo = new PDO('mysql:host=localhost;dbname=ma_base;charset=utf8', 'root', '');
+
+
 
 ?>
 
@@ -44,9 +52,14 @@
             <div class="section-label">2. Choisissez votre catégorie</div>
 
             <div class="categories">
+                <?php 
+                    $lettre_A = 'A';
+                    $stmt = $pdo->query('SELECT lettre_sous_cat FROM `type` WHERE lettre_sous_cat = A');
+
+                ?>
 
                 <button class="category-btn active" onclick="selectCategory('A',this)">
-                    <strong>A</strong>
+                    <strong><? $lettre ?></strong>
                     <span>Passagers</span>
                 </button>
 
