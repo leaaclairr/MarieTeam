@@ -1,0 +1,265 @@
+-- ==========================================================
+-- BASE DE DONNÉES MARIETEAM (Structure + Jeu d'essai)
+-- ==========================================================
+CREATE DATABASE IF NOT EXISTS marieteam CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+USE marieteam;
+
+SET FOREIGN_KEY_CHECKS = 0;
+
+DROP TABLE IF EXISTS enregistrer;
+DROP TABLE IF EXISTS reservation;
+DROP TABLE IF EXISTS client;
+DROP TABLE IF EXISTS traversee;
+DROP TABLE IF EXISTS tarifer;
+DROP TABLE IF EXISTS periode;
+DROP TABLE IF EXISTS type;
+DROP TABLE IF EXISTS contenir;
+DROP TABLE IF EXISTS categorie;
+DROP TABLE IF EXISTS posseder;
+DROP TABLE IF EXISTS equipement;
+DROP TABLE IF EXISTS bateau_fret;
+DROP TABLE IF EXISTS bateau_voyageur;
+DROP TABLE IF EXISTS bateau;
+DROP TABLE IF EXISTS liaison;
+DROP TABLE IF EXISTS port;
+DROP TABLE IF EXISTS secteur;
+
+SET FOREIGN_KEY_CHECKS = 1;
+
+-- 1. SECTEUR & PORT
+CREATE TABLE secteur (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    nom VARCHAR(100) NOT NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE port (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    nom VARCHAR(100) NOT NULL
+) ENGINE=InnoDB;
+
+-- 2. LIAISON
+CREATE TABLE liaison (
+    code VARCHAR(10) PRIMARY KEY,
+    distance DECIMAL(6,2) NOT NULL,
+    id_secteur INT NOT NULL,
+    id_port_depart INT NOT NULL,
+    id_port_arrivee INT NOT NULL,
+    CONSTRAINT fk_liaison_secteur FOREIGN KEY (id_secteur) REFERENCES secteur(id),
+    CONSTRAINT fk_liaison_depart FOREIGN KEY (id_port_depart) REFERENCES port(id),
+    CONSTRAINT fk_liaison_arrivee FOREIGN KEY (id_port_arrivee) REFERENCES port(id)
+) ENGINE=InnoDB;
+
+-- 3. BATEAU & HÉRITAGE (VOYAGEUR / FRET) & ÉQUIPEMENTS
+CREATE TABLE bateau (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    nom VARCHAR(100) NOT NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE bateau_voyageur (
+    id_bateau INT PRIMARY KEY,
+    vitesse DECIMAL(4,1) NOT NULL,
+    image VARCHAR(255) DEFAULT 'bat_1.jpg',
+    CONSTRAINT fk_bv_bateau FOREIGN KEY (id_bateau) REFERENCES bateau(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE bateau_fret (
+    id_bateau INT PRIMARY KEY,
+    poids_max DECIMAL(8,2) NOT NULL,
+    CONSTRAINT fk_bf_bateau FOREIGN KEY (id_bateau) REFERENCES bateau(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE equipement (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    libelle VARCHAR(100) NOT NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE posseder (
+    id_bateau INT NOT NULL,
+    id_equipement INT NOT NULL,
+    PRIMARY KEY (id_bateau, id_equipement),
+    CONSTRAINT fk_posseder_bv FOREIGN KEY (id_bateau) REFERENCES bateau_voyageur(id_bateau) ON DELETE CASCADE,
+    CONSTRAINT fk_posseder_eq FOREIGN KEY (id_equipement) REFERENCES equipement(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+-- 4. CATÉGORIE, CAPACITÉ & TYPE
+CREATE TABLE categorie (
+    lettre CHAR(1) PRIMARY KEY,
+    libelle VARCHAR(100) NOT NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE contenir (
+    id_bateau INT NOT NULL,
+    lettre_categorie CHAR(1) NOT NULL,
+    capacite_max INT NOT NULL,
+    PRIMARY KEY (id_bateau, lettre_categorie),
+    CONSTRAINT fk_contenir_bateau FOREIGN KEY (id_bateau) REFERENCES bateau(id) ON DELETE CASCADE,
+    CONSTRAINT fk_contenir_cat FOREIGN KEY (lettre_categorie) REFERENCES categorie(lettre)
+) ENGINE=InnoDB;
+
+CREATE TABLE type (
+    lettre_categorie CHAR(1) NOT NULL,
+    num INT NOT NULL,
+    libelle VARCHAR(100) NOT NULL,
+    PRIMARY KEY (lettre_categorie, num),
+    CONSTRAINT fk_type_cat FOREIGN KEY (lettre_categorie) REFERENCES categorie(lettre)
+) ENGINE=InnoDB;
+
+-- 5. PÉRIODE & TARIFER
+CREATE TABLE periode (
+    date_deb DATE PRIMARY KEY,
+    date_fin DATE NOT NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE tarifer (
+    code_liaison VARCHAR(10) NOT NULL,
+    date_deb DATE NOT NULL,
+    lettre_categorie CHAR(1) NOT NULL,
+    num_type INT NOT NULL,
+    tarif DECIMAL(8,2) NOT NULL,
+    PRIMARY KEY (code_liaison, date_deb, lettre_categorie, num_type),
+    CONSTRAINT fk_tarifer_liaison FOREIGN KEY (code_liaison) REFERENCES liaison(code),
+    CONSTRAINT fk_tarifer_periode FOREIGN KEY (date_deb) REFERENCES periode(date_deb),
+    CONSTRAINT fk_tarifer_type FOREIGN KEY (lettre_categorie, num_type) REFERENCES type(lettre_categorie, num_type)
+) ENGINE=InnoDB;
+
+-- 6. TRAVERSÉE, CLIENT & RÉSERVATION
+CREATE TABLE traversee (
+    num INT AUTO_INCREMENT PRIMARY KEY,
+    date_traversee DATE NOT NULL,
+    heure TIME NOT NULL,
+    code_liaison VARCHAR(10) NOT NULL,
+    id_bateau INT NOT NULL,
+    CONSTRAINT fk_trav_liaison FOREIGN KEY (code_liaison) REFERENCES liaison(code),
+    CONSTRAINT fk_trav_bateau FOREIGN KEY (id_bateau) REFERENCES bateau(id)
+) ENGINE=InnoDB;
+
+CREATE TABLE client (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    nom VARCHAR(100) NOT NULL,
+    prenom VARCHAR(100) NOT NULL,
+    email VARCHAR(150) NOT NULL UNIQUE,
+    mot_de_passe VARCHAR(255) NOT NULL,
+    adr VARCHAR(255) NOT NULL,
+    cp VARCHAR(10) NOT NULL,
+    ville VARCHAR(100) NOT NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE reservation (
+    num INT AUTO_INCREMENT PRIMARY KEY,
+    nom VARCHAR(100) NOT NULL,
+    adr VARCHAR(255) NOT NULL,
+    cp VARCHAR(10) NOT NULL,
+    ville VARCHAR(100) NOT NULL,
+    num_traversee INT NOT NULL,
+    id_client INT NULL,
+    CONSTRAINT fk_res_traversee FOREIGN KEY (num_traversee) REFERENCES traversee(num),
+    CONSTRAINT fk_res_client FOREIGN KEY (id_client) REFERENCES client(id) ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE enregistrer (
+    num_reservation INT NOT NULL,
+    lettre_categorie CHAR(1) NOT NULL,
+    num_type INT NOT NULL,
+    quantite INT NOT NULL,
+    PRIMARY KEY (num_reservation, lettre_categorie, num_type),
+    CONSTRAINT fk_enreg_res FOREIGN KEY (num_reservation) REFERENCES reservation(num) ON DELETE CASCADE,
+    CONSTRAINT fk_enreg_type FOREIGN KEY (lettre_categorie, num_type) REFERENCES type(lettre_categorie, num_type)
+) ENGINE=InnoDB;
+
+-- ==========================================================
+-- JEU DE DONNÉES INITIAL (Correspondant au site MarieTeam)
+-- ==========================================================
+
+INSERT INTO secteur (id, nom) VALUES
+(1, 'Corse-du-Sud'),
+(2, 'Haute-Corse');
+
+INSERT INTO port (id, nom) VALUES
+(1, 'Marseille'),
+(2, 'Toulon'),
+(3, 'Nice'),
+(4, 'Ajaccio'),
+(5, 'Bastia'),
+(6, 'Porto-Vecchio'),
+(7, 'Calvi');
+
+INSERT INTO liaison (code, distance, id_secteur, id_port_depart, id_port_arrivee) VALUES
+('L01', 175.00, 1, 1, 4), -- Marseille -> Ajaccio
+('L02', 145.00, 2, 2, 5), -- Toulon -> Bastia
+('L03', 210.00, 1, 1, 6), -- Marseille -> Porto-Vecchio
+('L04', 95.00,  2, 3, 7); -- Nice -> Calvi
+
+INSERT INTO bateau (id, nom) VALUES
+(1, 'Avenir de la Méditerranée'),
+(2, 'Mega Express III'),
+(3, 'Pascal Paoli'),
+(4, 'Stella Marine Horizon'),
+(5, 'Cargo Méditerranée I');
+
+INSERT INTO bateau_voyageur (id_bateau, vitesse, image) VALUES
+(1, 24.5, 'bat_1.jpg'),
+(2, 27.0, 'bat_1.jpg'),
+(3, 23.0, 'bat_1.jpg'),
+(4, 22.5, 'bat_1.jpg');
+
+INSERT INTO bateau_fret (id_bateau, poids_max) VALUES
+(5, 4500.00);
+
+INSERT INTO equipement (id, libelle) VALUES
+(1, 'Wi-Fi à bord'),
+(2, 'Restaurant panoramique'),
+(3, 'Bar & Salon fauteuils club'),
+(4, 'Cabines privatives vue mer'),
+(5, 'Pont promenade & Solarium');
+
+INSERT INTO posseder (id_bateau, id_equipement) VALUES
+(1, 1), (1, 2), (1, 3),
+(2, 1), (2, 3), (2, 4),
+(3, 2), (3, 4), (3, 5),
+(4, 1), (4, 5);
+
+INSERT INTO categorie (lettre, libelle) VALUES
+('A', 'Passager'),
+('B', 'Véhicule inf. 2m'),
+('C', 'Véhicule sup. 2m');
+
+INSERT INTO contenir (id_bateau, lettre_categorie, capacite_max) VALUES
+(1, 'A', 1200), (1, 'B', 350), (1, 'C', 40),
+(2, 'A', 1500), (2, 'B', 420), (2, 'C', 50),
+(3, 'A', 650),  (3, 'B', 200), (3, 'C', 80),
+(4, 'A', 900),  (4, 'B', 280), (4, 'C', 30);
+
+INSERT INTO type (lettre_categorie, num, libelle) VALUES
+('A', 1, 'Adulte'),
+('A', 2, 'Junior 12 à 25 ans'),
+('A', 3, 'Enfant 4 à 11 ans'),
+('B', 1, 'Voiture inf. 4m'),
+('B', 2, 'Voiture inf. 5m'),
+('C', 1, 'Fourgon'),
+('C', 2, 'Camping-car');
+
+INSERT INTO periode (date_deb, date_fin) VALUES
+('2026-09-01', '2027-06-15'),
+('2026-06-16', '2026-08-31');
+
+-- Tarifs basse/moyenne saison (période 2026-09-01 -> 2027-06-15)
+INSERT INTO tarifer (code_liaison, date_deb, lettre_categorie, num_type, tarif) VALUES
+('L01', '2026-09-01', 'A', 1, 42.00),
+('L01', '2026-09-01', 'A', 2, 28.00),
+('L01', '2026-09-01', 'A', 3, 18.00),
+('L01', '2026-09-01', 'B', 1, 85.00),
+('L01', '2026-09-01', 'B', 2, 105.00),
+('L01', '2026-09-01', 'C', 1, 140.00),
+('L01', '2026-09-01', 'C', 2, 175.00),
+('L02', '2026-09-01', 'A', 1, 48.00),
+('L02', '2026-09-01', 'A', 2, 32.00),
+('L02', '2026-09-01', 'A', 3, 20.00),
+('L02', '2026-09-01', 'B', 1, 90.00),
+('L03', '2026-09-01', 'A', 1, 55.00),
+('L04', '2026-09-01', 'A', 1, 38.00);
+
+INSERT INTO traversee (num, date_traversee, heure, code_liaison, id_bateau) VALUES
+(101, '2026-12-10', '07:30:00', 'L01', 1),
+(102, '2026-12-10', '12:00:00', 'L02', 2),
+(103, '2026-12-11', '19:45:00', 'L03', 3),
+(104, '2026-12-12', '21:15:00', 'L04', 4);
