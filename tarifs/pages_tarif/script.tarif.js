@@ -1,5 +1,3 @@
-// DONNEES TARIFAIRES
-
         const data = {
 
         quiberon: {
