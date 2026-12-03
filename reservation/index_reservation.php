@@ -1,300 +1,286 @@
-<?php 
+<?php
+require_once '../config/database.php';
 
+// 1. Chargement des ports et des types (passagers / véhicules) depuis la BDD
+$ports = $pdo->query("SELECT id, nom FROM port ORDER BY nom")->fetchAll();
+$typesPassagers = $pdo->query("SELECT num, libelle FROM type WHERE lettre_cat = 'A' ORDER BY num")->fetchAll();
+$typesVehicules = $pdo->query("SELECT num, libelle FROM type WHERE lettre_cat != 'A' ORDER BY lettre_cat, num")->fetchAll();
 
+// Récupération des critères de recherche (GET)
+$depart       = $_GET['depart'] ?? '';
+$arrivee      = $_GET['arrivee'] ?? '';
+$date         = $_GET['date'] ?? '';
+$qtePassagers = $_GET['qte'] ?? [];
+$vehicule     = $_GET['vehicule'] ?? '';
+
+$traversees = [];
+$message = '';
+$erreur  = '';
+
+// 2. Recherche des traversées disponibles
+if ($depart !== '' && $arrivee !== '' && $date !== '') {
+    $stmt = $pdo->prepare("
+        SELECT t.num, t.date, t.heure, t.code_liaison, pd.nom AS depart, pa.nom AS arrivee, b.nom AS bateau
+        FROM traversee t
+        JOIN liaison l ON t.code_liaison = l.code
+        JOIN port pd ON l.id_port_depart = pd.id
+        JOIN port pa ON l.id_port_arrivee = pa.id
+        JOIN bateau b ON t.id_bateau = b.id
+        WHERE l.id_port_depart = ? AND l.id_port_arrivee = ? AND t.date >= ?
+        ORDER BY t.date, t.heure
+    ");
+    $stmt->execute([$depart, $arrivee, $date]);
+    $traversees = $stmt->fetchAll();
+
+    // Calcul du tarif total pour chaque traversée trouvée via la table `tarif`
+    $stmtTarif = $pdo->prepare("
+        SELECT num_type, tarif
+        FROM tarif
+        WHERE code_liaison = ? AND ? BETWEEN dateDeb AND dateFin
+    ");
+
+    foreach ($traversees as &$t) {
+        $stmtTarif->execute([$t['code_liaison'], $t['date']]);
+        $tarifs = $stmtTarif->fetchAll(PDO::FETCH_KEY_PAIR); // [num_type => tarif]
+
+        $total = 0;
+        foreach ($qtePassagers as $numType => $qte) {
+            $total += max(0, (int)$qte) * (float)($tarifs[$numType] ?? 0);
+        }
+        if ($vehicule !== '') {
+            $total += (float)($tarifs[$vehicule] ?? 0);
+        }
+        $t['total'] = $total;
+    }
+    unset($t);
+}
+
+// 3. Enregistrement de la réservation (POST) dans `reservation`, `reserver` et `enregistrer`
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['num_traversee'])) {
+    try {
+        $pdo->beginTransaction();
+
+        // A. Insertion dans `reservation`
+        $stmtRes = $pdo->prepare("INSERT INTO reservation (nom, adr, cp, ville) VALUES (?, ?, ?, ?)");
+        $stmtRes->execute([
+            trim($_POST['nom']),
+            trim($_POST['adr']),
+            trim($_POST['cp']),
+            trim($_POST['ville'])
+        ]);
+        $numReservation = (int)$pdo->lastInsertId();
+
+        // B. Lien traversée <-> réservation dans `reserver`
+        $stmtLien = $pdo->prepare("INSERT INTO reserver (num_traversee, num_reservation) VALUES (?, ?)");
+        $stmtLien->execute([(int)$_POST['num_traversee'], $numReservation]);
+
+        // C. Détail des places et du véhicule dans `enregistrer`
+        $stmtEnreg = $pdo->prepare("INSERT INTO enregistrer (num_reservation, num_type, quantite) VALUES (?, ?, ?)");
+
+        foreach (($_POST['qte'] ?? []) as $numType => $qte) {
+            if ((int)$qte > 0) {
+                $stmtEnreg->execute([$numReservation, (int)$numType, (int)$qte]);
+            }
+        }
+        if (!empty($_POST['vehicule'])) {
+            $stmtEnreg->execute([$numReservation, (int)$_POST['vehicule'], 1]);
+        }
+
+        $pdo->commit();
+        $message = "Réservation n° $numReservation enregistrée avec succès !";
+    } catch (Exception $e) {
+        $pdo->rollBack();
+        $erreur = "Erreur lors de l'enregistrement : " . $e->getMessage();
+    }
+}
 ?>
-
 <!DOCTYPE html>
 <html lang="fr" class="h-full">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-
-    <button class="btn-retour" onclick="history.back()">
-        ← Retour
-    </button>
-
     <title>Réservations Maritimes</title>
 
-    <!-- Framework CSS Tailwind + Configuration personnalisée -->
+    <!-- Tailwind + config + feuille de style -->
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="assets/js/config/tailwind.config.js"></script>
-
-    <!-- Police Google Fonts Inter -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400;1,600&display=swap" rel="stylesheet">
-
-    <!-- Feuille de style personnalisée -->
     <link rel="stylesheet" href="assets/css/style.css">
 </head>
-<body class="min-h-screen flex flex-col justify-between relative selection:bg-ocean-300 selection:text-ocean-950">
+<body class="min-h-screen relative text-white">
 
-    <!-- Arrière-plan animé en Canvas (vagues bleues fluides) -->
+    <!-- Arrière-plan animé (vagues bleues) -->
     <canvas id="bg-canvas"></canvas>
 
-    <!-- Conteneur principal de l'application -->
-    <div class="relative z-10 flex-1 flex flex-col max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 md:py-10">
-        
-        <!-- En-tête de la page -->
-        <header class="mb-6 md:mb-8 flex items-center justify-between">
-            <h1 class="text-3xl md:text-4xl font-bold tracking-tight text-white drop-shadow-md">
-                Réservations
-            </h1>
-            <div class="hidden sm:flex items-center space-x-2 text-xs font-semibold uppercase tracking-wider text-ocean-300 bg-ocean-900/80 px-3 py-1.5 rounded-full border border-ocean-700/50 backdrop-blur">
-                <svg class="w-4 h-4 text-ocean-300 animate-pulse" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path>
-                </svg>
-                <span>Lignes Maritimes Méditerranée</span>
-            </div>
-        </header>
+    <!-- Contenu au-dessus du canvas -->
+    <div class="relative z-10 max-w-6xl mx-auto px-6 py-8">
 
-        <!-- Mise en page principale (2 colonnes) -->
-        <main class="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start flex-1">
-            
-            <!-- COLONNE DE GAUCHE : Formulaire de recherche (5 colonnes) -->
-            <section class="lg:col-span-5 flex flex-col space-y-4">
-                <form id="search-form" class="space-y-4" novalidate>
-                    
-                    <!-- Groupe 1 : Ports -->
-                    <div class="space-y-3">
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-3">
-                            <div class="pill-label flex items-center justify-between">
-                                <span>Port de départ</span>
-                            </div>
-                            <div class="select-wrapper">
-                                <select id="depart-port" class="pill-input cursor-pointer" required>
+        <button class="btn-retour mb-6" onclick="history.back()">
+            ← Retour
+        </button>
 
-                                   <!-- mettre les value de la bdd  -->
-                                </select>
-                            </div>
-                        </div>
+        <h1 class="text-3xl font-bold mb-8">Réservations</h1>
 
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-3">
-                            <div class="pill-label flex items-center justify-between">
-                                <span>Port d'arrivée</span>
-                            </div>
-                            <div class="select-wrapper">
-                                <select id="arrivee-port" class="pill-input cursor-pointer" required>
-                                    <!-- mettre les value de la bdd pour le port -->
-                                </select>
-                            </div>
-                        </div>
+        <?php if ($message): ?>
+            <p class="mb-6 p-4 rounded-lg bg-emerald-900/80 border border-emerald-500">
+                <?= htmlspecialchars($message) ?>
+            </p>
+        <?php endif; ?>
+
+        <?php if ($erreur): ?>
+            <p class="mb-6 p-4 rounded-lg bg-red-900/80 border border-red-500">
+                <?= htmlspecialchars($erreur) ?>
+            </p>
+        <?php endif; ?>
+
+        <main class="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+
+            <!-- GAUCHE : Formulaire de recherche -->
+            <form method="GET" class="lg:col-span-5 space-y-4">
+
+                <div class="grid grid-cols-2 gap-3 items-center">
+                    <label for="depart" class="pill-label">Port de départ</label>
+                    <select id="depart" name="depart" class="pill-input" required>
+                        <option value="">-- Choisir --</option>
+                        <?php foreach ($ports as $p): ?>
+                            <option value="<?= $p['id'] ?>" <?= $depart == $p['id'] ? 'selected' : '' ?>>
+                                <?= htmlspecialchars($p['nom']) ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+
+                <div class="grid grid-cols-2 gap-3 items-center">
+                    <label for="arrivee" class="pill-label">Port d'arrivée</label>
+                    <select id="arrivee" name="arrivee" class="pill-input" required>
+                        <option value="">-- Choisir --</option>
+                        <?php foreach ($ports as $p): ?>
+                            <option value="<?= $p['id'] ?>" <?= $arrivee == $p['id'] ? 'selected' : '' ?>>
+                                <?= htmlspecialchars($p['nom']) ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+
+                <hr class="border-ocean-700/40">
+
+                <!-- Types de passagers chargés depuis `type` (lettre_cat = 'A') -->
+                <?php foreach ($typesPassagers as $index => $tp):
+                    $val = isset($qtePassagers[$tp['num']])
+                        ? max(0, (int)$qtePassagers[$tp['num']])
+                        : ($index === 0 ? 1 : 0);
+                ?>
+                    <div class="grid grid-cols-2 gap-3 items-center">
+                        <label for="qte_<?= $tp['num'] ?>" class="pill-label">
+                            <?= htmlspecialchars($tp['libelle']) ?>
+                        </label>
+                        <input
+                            type="number"
+                            id="qte_<?= $tp['num'] ?>"
+                            name="qte[<?= $tp['num'] ?>]"
+                            min="0"
+                            max="10"
+                            value="<?= $val ?>"
+                            class="pill-input"
+                        >
                     </div>
+                <?php endforeach; ?>
 
-                    <div class="border-t border-ocean-700/40 my-2"></div>
+                <hr class="border-ocean-700/40">
 
-                    
+                <!-- Types de véhicules chargés depuis `type` (lettre_cat != 'A') -->
+                <div class="grid grid-cols-2 gap-3 items-center">
+                    <label for="vehicule" class="pill-label">Type véhicule</label>
+                    <select id="vehicule" name="vehicule" class="pill-input">
+                        <option value="">Aucun véhicule</option>
+                        <?php foreach ($typesVehicules as $tv): ?>
+                            <option value="<?= $tv['num'] ?>" <?= $vehicule == $tv['num'] ? 'selected' : '' ?>>
+                                <?= htmlspecialchars($tv['libelle']) ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
 
-                    <!-- Groupe 2 : Passagers -->
-                    <div class="space-y-3">
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-3">
-                            <div class="pill-label flex items-center justify-between">
-                                <span>Nombre d'adulte</span>
-                            </div>
-                            <div>
-                                <input type="number" id="nb-adultes" min="0" max="10" value="1" placeholder="0" class="pill-input text-center sm:text-left" required>
-                            </div>
-                        </div>
+                <div class="grid grid-cols-2 gap-3 items-center">
+                    <label for="date" class="pill-label">Date</label>
+                    <input type="date" id="date" name="date" value="<?= htmlspecialchars($date) ?>" class="pill-input" required>
+                </div>
 
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-3">
-                            <div class="pill-label flex items-center justify-between">
-                                <span>Nombre junior</span>
-                                <span class="text-[10px] opacity-75 font-normal">(12-25 ans)</span>
-                            </div>
-                            <div>
-                                <input type="number" id="nb-juniors" min="0" max="10" value="0" placeholder="0" class="pill-input text-center sm:text-left">
-                            </div>
-                        </div>
+                <div class="pt-4 text-center">
+                    <button type="submit" class="pill-button px-8">Valider</button>
+                </div>
+            </form>
 
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-3">
-                            <div class="pill-label flex items-center justify-between">
-                                <span>Nombre d'enfant</span>
-                                <span class="text-[10px] opacity-75 font-normal">(&lt; 12 ans)</span>
-                            </div>
-                            <div>
-                                <input type="number" id="nb-enfants" min="0" max="10" value="0" placeholder="0" class="pill-input text-center sm:text-left">
-                            </div>
-                        </div>
-                    </div>
+            <!-- DROITE : Résultats et confirmation -->
+            <section class="lg:col-span-7 results-panel p-6 min-h-[450px]">
+                <h2 class="text-xl font-bold italic text-center pb-4 mb-6 border-b border-ocean-600/50">
+                    Présentation des réservations possibles
+                </h2>
 
-                    <div class="border-t border-ocean-700/40 my-2"></div>
+                <?php if ($depart === ''): ?>
+                    <p class="text-center text-ocean-200 mt-16">
+                        Choisissez un port de départ, un port d'arrivée et une date, puis cliquez sur <strong>Valider</strong>.
+                    </p>
 
-                    <!-- Groupe 3 : Véhicule -->
-                    <div class="space-y-3">
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-3">
-                            <div class="pill-label flex items-center justify-between">
-                                <span>Type véhicule</span>
-                            </div>
-                            <div class="select-wrapper">
-                                <select id="type-vehicule" class="pill-input cursor-pointer">
-                                    <option value="none">Aucun véhicule</option>
-                                    <option value="citadine">Voiture citadine (&lt; 4m)</option>
-                                    <option value="berline">Berline / SUV (4m - 5m)</option>
-                                    <option value="moto">Moto / Scooter</option>
-                                    <option value="camping-car">Camping-car / Fourgon</option>
-                                </select>
-                            </div>
-                        </div>
-                    </div>
+                <?php elseif (empty($traversees)): ?>
+                    <p class="text-center text-ocean-200 mt-16">
+                        Aucune traversée trouvée pour ces critères.
+                    </p>
 
-                    <div class="border-t border-ocean-700/40 my-2"></div>
+                <?php else: ?>
+                    <form method="POST" class="space-y-4">
+                        <?php foreach ($qtePassagers as $numType => $qte): ?>
+                            <?php if ((int)$qte > 0): ?>
+                                <input type="hidden" name="qte[<?= (int)$numType ?>]" value="<?= (int)$qte ?>">
+                            <?php endif; ?>
+                        <?php endforeach; ?>
 
-                    <!-- Groupe 4 : Période et dates -->
-                    <div class="space-y-3">
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-3">
-                            <div class="pill-label flex items-center justify-between">
-                                <span>Période</span>
-                            </div>
-                            <div class="relative flex items-center">
-                                <input type="date" id="date-depart" class="pill-input cursor-pointer pr-10" required>
-                                <div class="absolute right-3 pointer-events-none text-ocean-300">
-                                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
-                                    </svg>
+                        <?php if ($vehicule !== ''): ?>
+                            <input type="hidden" name="vehicule" value="<?= (int)$vehicule ?>">
+                        <?php endif; ?>
+
+                        <?php foreach ($traversees as $i => $t): ?>
+                            <label class="flex items-center justify-between gap-4 p-4 rounded-lg bg-ocean-950/70 border border-ocean-600/40 cursor-pointer">
+                                <div>
+                                    <input type="radio" name="num_traversee" value="<?= $t['num'] ?>" <?= $i === 0 ? 'checked' : '' ?> required>
+                                    <strong class="ml-2"><?= htmlspecialchars($t['depart']) ?> ➔ <?= htmlspecialchars($t['arrivee']) ?></strong>
+                                    — <?= htmlspecialchars($t['bateau']) ?>
+                                    <span class="block text-sm text-ocean-300 ml-6">
+                                        Le <?= date('d/m/Y', strtotime($t['date'])) ?> à <?= substr($t['heure'], 0, 5) ?>
+                                    </span>
                                 </div>
-                            </div>
+                                <strong class="text-sky-300 whitespace-nowrap">
+                                    <?= number_format($t['total'], 2, ',', ' ') ?> €
+                                </strong>
+                            </label>
+                        <?php endforeach; ?>
+
+                        <hr class="border-ocean-600/40 my-4">
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <input type="text" name="nom" placeholder="Nom complet" class="pill-input" required>
+                            <input type="text" name="adr" placeholder="Adresse" class="pill-input" required>
+                            <input type="text" name="cp" placeholder="Code postal" class="pill-input" required>
+                            <input type="text" name="ville" placeholder="Ville" class="pill-input" required>
                         </div>
-                    </div>
 
-                    <!-- Bouton d'action : Valider -->
-                    <div class="pt-4 flex justify-center">
-                        <button type="submit" class="pill-button w-full sm:w-48 text-center flex items-center justify-center space-x-2">
-                            <span>Valider</span>
-                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M14 5l7 7m0 0l-7 7m7-7H3"></path>
-                            </svg>
-                        </button>
-                    </div>
-
-                </form>
+                        <div class="pt-4 text-center">
+                            <button type="submit" class="pill-button px-8">Valider la réservation</button>
+                        </div>
+                    </form>
+                <?php endif; ?>
             </section>
 
-            <!-- COLONNE DE DROITE : Panneau des résultats (7 colonnes) -->
-            <section class="lg:col-span-7 h-full flex flex-col">
-                <div class="results-panel flex-1 min-h-[540px] p-4 sm:p-6 flex flex-col justify-between relative overflow-hidden">
-                    
-                    <!-- En-tête du panneau -->
-                    <div class="text-center pt-2 pb-4 border-b border-ocean-600/50">
-                        <h2 class="text-lg sm:text-xl font-bold italic text-white tracking-wide">
-                            Présentation des réservations possibles
-                        </h2>
-                    </div>
-
-                    <!-- Zone de contenu interne du panneau -->
-                    <div id="results-container" class="flex-1 py-4 my-2 overflow-y-auto custom-scroll max-h-[580px] space-y-4">
-                        
-                        <!-- État initial par défaut -->
-                        <div id="placeholder-state" class="h-full flex flex-col items-center justify-center text-center p-6 space-y-4 text-ocean-200/80 my-auto">
-                            <div class="w-20 h-20 rounded-full bg-ocean-800/80 border border-ocean-600 flex items-center justify-center text-ocean-300 shadow-inner">
-                                <svg class="w-10 h-10" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"></path>
-                                </svg>
-                            </div>
-                            <div class="max-w-md space-y-2">
-                                <h3 class="text-lg font-semibold text-white">Prêt à appareiller ?</h3>
-                                <p class="text-sm text-blue-100/70 leading-relaxed">
-                                    Veuillez choisir votre port de départ, d'arrivée ainsi que votre date de voyage dans le formulaire de gauche, puis cliquez sur <strong class="text-white">« Valider »</strong>.
-                                </p>
-                            </div>
-                            <!-- Liaisons rapides -->
-                            <div class="pt-4 flex flex-wrap justify-center gap-2 text-xs">
-                                <span data-depart="Marseille" data-arrivee="Ajaccio" class="quick-route-btn bg-ocean-800/60 text-ocean-300 px-3 py-1 rounded-full border border-ocean-600/40 cursor-pointer hover:bg-ocean-700 transition">Marseille ➔ Ajaccio</span>
-                                <span data-depart="Toulon" data-arrivee="Bastia" class="quick-route-btn bg-ocean-800/60 text-ocean-300 px-3 py-1 rounded-full border border-ocean-600/40 cursor-pointer hover:bg-ocean-700 transition">Toulon ➔ Bastia</span>
-                                <span data-depart="Nice" data-arrivee="Calvi" class="quick-route-btn bg-ocean-800/60 text-ocean-300 px-3 py-1 rounded-full border border-ocean-600/40 cursor-pointer hover:bg-ocean-700 transition">Nice ➔ Calvi</span>
-                            </div>
-                        </div>
-
-                        <!-- Liste dynamique des offres -->
-                        <div id="offers-list" class="hidden space-y-3"></div>
-
-                        <!-- Alerte d'erreur -->
-                        <div id="error-alert" class="hidden p-4 rounded-lg bg-red-900/60 border border-red-500/50 text-red-100 text-sm animate-fade-in flex items-center space-x-3">
-                            <svg class="w-6 h-6 flex-shrink-0 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path>
-                            </svg>
-                            <span id="error-message">Message d'erreur</span>
-                        </div>
-
-                    </div>
-
-                    <!-- Bouton de confirmation finale -->
-                    <div class="pt-4 border-t border-ocean-600/50 flex justify-center">
-                        <button type="button" id="btn-confirm-booking" class="pill-button px-8 py-2.5 text-center flex items-center space-x-2 text-sm sm:text-base">
-                            <svg class="w-5 h-5 text-ocean-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path>
-                            </svg>
-                            <span>Valider la réservation</span>
-                        </button>
-                    </div>
-
-                </div>
-            </section>
         </main>
-        
-        <footer class="mt-8 text-center text-xs text-ocean-400/60">
-            &copy; 2026 Cie Maritime Méditerranée &bull; Tous droits réservés &bull; Réservation directe sécurisée
-        </footer>
     </div>
 
-    <!-- Fenêtre modale de confirmation -->
-    <div id="booking-modal" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-ocean-950/80 backdrop-blur-md opacity-0 pointer-events-none transition-all duration-300">
-        <div class="bg-ocean-900 border border-ocean-500/30 rounded-2xl max-w-lg w-full p-6 sm:p-8 shadow-2xl transform scale-95 transition-all duration-300 relative text-white" id="modal-card">
-            
-            <button type="button" data-close-modal class="absolute top-4 right-4 text-ocean-300 hover:text-white p-2 rounded-full hover:bg-ocean-800 transition">
-                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
-                </svg>
-            </button>
+    <!-- Script des vagues animées en arrière-plan -->
+    <script type="module">
+        import { BookingView } from './assets/js/view/BookingView.js';
 
-            <div class="text-center space-y-3">
-                <div class="w-16 h-16 bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 rounded-full flex items-center justify-center mx-auto mb-2">
-                    <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"></path>
-                    </svg>
-                </div>
-                <h3 class="text-2xl font-bold text-white">Réservation Confirmée !</h3>
-                <p class="text-xs text-ocean-300 font-mono tracking-wider">DOSSIER N° <span id="modal-ref-num" class="text-sky-300 font-bold">#MAR-2026-X8F9</span></p>
-            </div>
-
-            <div class="my-6 p-4 rounded-xl bg-ocean-800/80 border border-ocean-700/60 space-y-3 text-sm">
-                <div class="flex justify-between items-center pb-2 border-b border-ocean-700">
-                    <span class="text-ocean-300 font-medium">Navire</span>
-                    <span id="modal-ship" class="font-semibold text-white">-</span>
-                </div>
-                <div class="flex justify-between items-center pb-2 border-b border-ocean-700">
-                    <span class="text-ocean-300 font-medium">Itinéraire</span>
-                    <span id="modal-route" class="font-semibold text-white">-</span>
-                </div>
-                <div class="flex justify-between items-center pb-2 border-b border-ocean-700">
-                    <span class="text-ocean-300 font-medium">Date & Horaire</span>
-                    <span id="modal-datetime" class="font-semibold text-white">-</span>
-                </div>
-                <div class="flex justify-between items-center pb-2 border-b border-ocean-700">
-                    <span class="text-ocean-300 font-medium">Passagers & Véhicule</span>
-                    <span id="modal-passengers" class="font-semibold text-white text-right">-</span>
-                </div>
-                <div class="flex justify-between items-center pt-1 text-base font-bold">
-                    <span class="text-sky-300">Total réglé TTC</span>
-                    <span id="modal-total-price" class="text-emerald-400 text-lg">-</span>
-                </div>
-            </div>
-
-            <div class="flex flex-col sm:flex-row gap-3">
-                <button type="button" id="btn-print-ticket" class="flex-1 py-3 px-4 rounded-xl bg-ocean-800 hover:bg-ocean-700 text-white font-semibold text-sm transition border border-ocean-600/50 flex items-center justify-center space-x-2">
-                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"></path>
-                    </svg>
-                    <span>Imprimer billet</span>
-                </button>
-                <button type="button" data-close-modal class="flex-1 py-3 px-4 rounded-xl bg-sky-500 hover:bg-sky-400 text-ocean-950 font-bold text-sm transition flex items-center justify-center">
-                    <span>Nouvelle recherche</span>
-                </button>
-            </div>
-
-        </div>
-    </div>
-
-    <!-- Point d'entrée JavaScript (Module ES6) -->
-    <script type="module" src="assets/js/app.js"></script>
+        document.addEventListener('DOMContentLoaded', () => {
+            const view = new BookingView();
+            view.initCanvasAnimation();
+        });
+    </script>
 </body>
 </html>

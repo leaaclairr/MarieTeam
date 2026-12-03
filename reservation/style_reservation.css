@@ -1,6 +1,18 @@
-/* BOUTON RETOUR */
+/* Configuration du fond d'écran animé en plein écran */
+#bg-canvas {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    z-index: 0;
+    pointer-events: none;
+}
+
+/* BOUTON RETOUR (Encadré aux coins arrondis, taille ajustée) */
 .btn-retour {
     display: inline-flex;
+    width: fit-content;
     align-items: center;
     gap: 8px;
     background: rgba(255, 255, 255, 0.15);
@@ -17,5 +29,5 @@
 
 .btn-retour:hover {
     background: rgba(255, 255, 255, 0.25);
-    transform: translateX(-3px); /* Petit effet de glissement vers la gauche au survol */
+    transform: translateX(-3px);
 }

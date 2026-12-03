@@ -27,7 +27,6 @@
                 <p>Découvrez nos tarifs selon votre traversée et votre catégorie.</p>
             </header>
 
-            <!-- CHOIX DE LA LIAISON -->
 
             <div class="section-label">1. Choisissez votre traversée</div>
 
@@ -41,7 +40,6 @@
                 </button>
             </div>
 
-            <!-- CHOIX CATEGORIE -->
 
             <div class="section-label">2. Choisissez votre catégorie</div>
 
@@ -64,7 +62,6 @@
 
             </div>
 
-            <!-- AFFICHAGE DES TARIFS -->
 
             <div class="propositions">
 
